@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-bg: #0B0B0B;
+  --color-brand-neon: #39FF14;
+  --color-brand-alert: #FFEA00;
+  
+  --font-mono: "JetBrains Mono", "Courier New", monospace;
+}
+
+body {
+  background-color: var(--color-brand-bg);
+  color: var(--color-brand-neon);
+  font-family: var(--font-mono);
+  overflow-x: hidden;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--color-brand-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-brand-neon);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-brand-alert);
+}
+
+.terminal-glow {
+  text-shadow: 0 0 5px var(--color-brand-neon), 0 0 10px var(--color-brand-neon);
+}
+.alert-glow {
+  box-shadow: 0 0 10px var(--color-brand-alert), inset 0 0 10px var(--color-brand-alert);
+}
+.neon-glow {
+  box-shadow: 0 0 10px var(--color-brand-neon), inset 0 0 10px var(--color-brand-neon);
+}

@@ -1,0 +1,28 @@
+# Titan-Stream Backend Deployment Configuration
+
+app = "titan-stream-backend-yadav"
+primary_region = "lax"
+
+[http_service]
+  internal_port = 8081
+  force_https = true
+  auto_stop_machines = true
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+[[services]]
+  protocol = "udp"
+  internal_port = 8080
+
+  [[services.ports]]
+    port = 8080
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory_mb = 512
+
+[mounts]
+  source = "titan_data"
+  destination = "/app/data"

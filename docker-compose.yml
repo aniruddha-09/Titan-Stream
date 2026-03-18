@@ -1,0 +1,19 @@
+version: '3.8'
+
+services:
+  titan-stream-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: titan_stream_backend
+    ports:
+      - "8080:8080/udp"
+      - "8081:8081"
+    volumes:
+      - titan-data:/app
+    restart: unless-stopped
+    environment:
+      - RUST_LOG=info
+
+volumes:
+  titan-data:

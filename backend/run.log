@@ -1,0 +1,18 @@
+   Compiling backend v0.1.0 (C:\Users\yadav\OneDrive\Documents\Playground\Titan-Stream\backend)
+warning: unused import: `net::SocketAddr`
+  --> src\main.rs:18:5
+   |
+18 |     net::SocketAddr,
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `backend` (bin "backend") generated 1 warning (run `cargo fix --bin "backend" -p backend` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.27s
+     Running `target\debug\backend.exe`
+TITAN-STREAM INITIALIZING...
+[SYSTEM] Ingestion Engine listening on UDP :8080
+[SYSTEM] API WebSocket Server listening on TCP :8081
+[SYSTEM] Manual STATS Query: count=1204705, queued=1000000
+error: process didn't exit successfully: `target\debug\backend.exe` (exit code: 0xc000013a, STATUS_CONTROL_C_EXIT)
+^C

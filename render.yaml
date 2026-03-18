@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: titan-stream-backend
+    env: docker
+    dockerContext: .
+    dockerfilePath: Dockerfile
+    plan: free
+    envVars:
+      - key: PORT
+        value: 8081
+      - key: DATABASE_URL
+        value: sqlite://titan.db
+      - key: RUST_LOG
+        value: info
