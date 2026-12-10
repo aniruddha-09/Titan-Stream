@@ -1,30 +1,21 @@
 import React, { useEffect, useState, useRef } from 'react';
 import useWebSocket, { ReadyState } from 'react-use-websocket';
 import { Terminal, Activity, Server, Cpu, Navigation2, Zap, BarChart2 } from 'lucide-react';
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
+import { AreaChart, Area, Tooltip, ResponsiveContainer } from 'recharts';
+import {
+  activeCellCount,
+  apiHost,
+  appendLog,
+  connectionStatusLabel,
+  isAlertMessage,
+  pushChartPoint,
+  websocketUrl,
+  type ChartDataPoint,
+  type LogEntry,
+  type StatsMessage,
+} from './dashboard';
 
-// If deployed on Vercel, use window.location syntax, otherwise use standard.
-// Environment-aware backend host resolution
-const PROD_HOST = (import.meta as any).env.VITE_API_HOST || '127.0.0.1';
-const WS_URL = `ws://${PROD_HOST}:8081/ws`;
-
-interface StatsMessage {
-  type: string;
-  pps: number;
-  memory_saturation: number;
-  buffer_count: number;
-}
-
-interface LogEntry {
-  id: number;
-  text: string;
-  isAlert?: boolean;
-}
-
-interface ChartDataPoint {
-  time: string;
-  pps: number;
-}
+const WS_URL = websocketUrl(apiHost(import.meta.env.VITE_API_HOST));
 
 function App() {
   const [stats, setStats] = useState<StatsMessage>({ type: 'stats', pps: 0, memory_saturation: 0, buffer_count: 0 });
@@ -53,17 +44,14 @@ function App() {
         if (data.type === 'stats') {
           setStats(data);
           
-          // Update Chart Data
-          setChartData(prev => {
-            const newData = [...prev, { time: new Date().toLocaleTimeString(), pps: data.pps }];
-            if (newData.length > 20) newData.shift(); // Keep last 20 seconds
-            return newData;
-          });
+          setChartData((prev) =>
+            pushChartPoint(prev, { time: new Date().toLocaleTimeString(), pps: data.pps }),
+          );
 
-          // Simulate flashing nodes on map based on pps
+          // Flash random cells based on the packet rate. This is not a plot of stored coordinates.
           if (data.pps > 0) {
             const newNodes = new Set<string>();
-            const numNodes = Math.min(10, Math.ceil(data.pps / 100));
+            const numNodes = activeCellCount(data.pps);
             for (let i = 0; i < numNodes; i++) {
               newNodes.add(`${Math.floor(Math.random() * 20)}-${Math.floor(Math.random() * 20)}`);
             }
@@ -75,7 +63,7 @@ function App() {
         }
       } catch (e) {
         // Direct text log from query or system
-        addLog(lastMessage.data, lastMessage.data.includes('[ERROR]') || lastMessage.data.includes('[ALERT]'));
+        addLog(lastMessage.data, isAlertMessage(lastMessage.data));
       }
     }
   }, [lastMessage]);
@@ -96,7 +84,7 @@ function App() {
 
   const addLog = (text: string, isAlert: boolean) => {
     const id = logIdRef.current++;
-    setLogs(prev => [...prev.slice(-49), { id, text, isAlert }]);
+    setLogs((prev) => appendLog(prev, { id, text, isAlert }));
   };
 
   const handleQuery = (e: React.FormEvent) => {
@@ -107,13 +95,7 @@ function App() {
     setQuery('');
   };
 
-  const connectionStatus = {
-    [ReadyState.CONNECTING]: 'CONNECTING',
-    [ReadyState.OPEN]: 'ONLINE',
-    [ReadyState.CLOSING]: 'CLOSING',
-    [ReadyState.CLOSED]: 'OFFLINE',
-    [ReadyState.UNINSTANTIATED]: 'UNINSTANTIATED',
-  }[readyState];
+  const connectionStatus = connectionStatusLabel(readyState);
 
   return (
     <div className="min-h-screen p-4 flex flex-col gap-4">
@@ -124,7 +106,7 @@ function App() {
             <Zap className="w-10 h-10" />
             TITAN-STREAM
           </h1>
-          <p className="text-sm opacity-80 mt-1 uppercase tracking-widest">High-Throughput Analytics Database // v1.0.0 Production</p>
+          <p className="text-sm opacity-80 mt-1 uppercase tracking-widest">Object tracking event demo</p>
         </div>
         <div className="text-right">
           <div className="flex items-center gap-2 justify-end">

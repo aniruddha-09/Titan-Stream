@@ -1,71 +1,94 @@
 # Titan-Stream
-Production-Ready High-Throughput Real-Time Video Analytics Database
 
-Titan-Stream is a high-performance analytics ingestion engine built for processing real-time object tracking telemetry. It features both sub-millisecond UDP Ingestion and a standard HTTP REST API, backed by a persistent SQLite database and a lightning-fast in-memory Spatial R-Tree.
+A small demo that receives object-tracking events in a Rust service and shows live counters in a React dashboard.
 
-## Features
-- **Zero-Copy UDP Ingestion Engine:** Receive up to 100,000+ packets/sec with zero allocations.
-- **REST API:** Standard JSON HTTP endpoint for webhooks and simple integrations.
-- **SQLite Persistence:** All incoming events are automatically batched and persisted via `sqlx`.
-- **Live Spatial Index:** Maintain lightning-fast `O(log N)` geographical queries using `rstar`.
-- **Cyber-Terminal Dashboard:** A customized React/Vite dashboard featuring live updating `Recharts`.
-- **Python SDK**: Easy integration with external systems (e.g., Computer Vision pipelines).
-- **Industry Standard**: Environment variable management, health checks, and professional deployment configs.
-- **Recruiter Ready**: Optimized dashboard and architecture documentation for career portfolios.
+It is a single process with an in-memory index and a SQLite file. It has no authentication, no measured throughput numbers, and no deletion of old points.
 
-## 🚀 How to Run Locally (Source)
+## What it does
 
-### Prerequisites
-- Rust & Cargo (`rustup default stable`)
-- Node.js & npm
-- Python 3
+The backend listens on two ports:
 
-### 1. Start the Backend
+- **UDP 8080.** Each datagram is 64 bytes, little-endian: `cam_id` (`u32`), `object_type` (`u32`), `x` (`f32`), `y` (`f32`), `timestamp` (`u64`), and 40 bytes of padding. Payloads of any other length are ignored. The bytes are read with `bytemuck`.
+- **HTTP 8081** (or `PORT`). `POST /api/ingest` accepts the same fields as JSON. `GET /health` returns a short status string. `GET /ws` is a WebSocket.
+
+For each accepted event the service:
+
+1. Pushes it into a fixed queue of 1,000,000 slots. When the queue is full, the oldest slot is dropped.
+2. Inserts a point into an in-memory R-tree (`rstar`). Points are never removed, so the index grows for the life of the process.
+3. Sends it to a background task that inserts into SQLite. The task flushes every 500 events or every 100 ms. Insert errors are ignored.
+
+The WebSocket sends a JSON stats message about once a second: `pps` (events accepted since the previous message), `memory_saturation` (queue length divided by 1,000,000), and `buffer_count`. It also accepts text commands:
+
+- `STATS` prints the current counters on the server.
+- `GET WHERE cam_id = <n> AND object = <n>` counts matching R-tree entries by scanning them, then sends `[RESULT] Query Returned N matches.`
+- A message that starts with `SQL ` is printed and is not executed.
+
+The React app (Vite, TypeScript, Tailwind) opens that WebSocket and shows the packet rate, queue fill, a log, and a query box. The grid flashes random cells from the packet rate. It does not plot stored coordinates.
+
+`sdk/python/titan_client.py` sends the UDP datagram and the JSON POST. `sdk/python/demo.py` and `firehose.py` are sample senders.
+
+## Requirements
+
+- Rust stable, via `rustup`. The committed lockfile includes crates that use Rust edition 2024, so Rust 1.83 and older cannot parse it. `rust-toolchain.toml` selects stable.
+- Node.js 20 or newer, and npm.
+- Python 3.9 or newer, only for the sample senders.
+- SQLite headers at build time (`pkg-config` and `libsqlite3-dev` on Debian/Ubuntu). The `sqlite` feature of `sqlx` links the system library; it is not bundled.
+
+## Run locally
+
+Start the backend:
+
 ```bash
 cd backend
-cargo run --release
+cargo run
 ```
-_Wait for the terminal logs to say "API Server listening on TCP :8081". It will automatically create an `titan.db` SQLite database._
 
-### 2. Start the Frontend
-In a new terminal:
+The process prints `API Server listening on TCP :8081` and creates `titan.db` in the working directory unless `DATABASE_URL` is set. See `backend/.env.example`.
+
+Start the dashboard:
+
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-### 3. Generate Traffic
-In a new terminal, use the provided demo script to simulate a mix of high-speed UDP telemetry and REST API calls:
+The dev server uses `ws://127.0.0.1:8081/ws`. Set `VITE_API_HOST` to another hostname when the API is not on localhost. The port stays 8081.
+
+Send sample events from `sdk/python` so `titan_client` imports:
+
 ```bash
-python sdk/python/demo.py
+cd sdk/python
+python demo.py
 ```
 
-## 🐳 How to Run (Docker)
-We provide a `docker-compose.yml` to run the Rust backend alongside a persistent volume for the database.
+`python firehose.py` from the repository root sends UDP only.
+
+## Tests
+
 ```bash
-docker-compose up -d --build
+cd backend && cargo test --locked
+cd frontend && npm test && npm run build
 ```
-This maps port `8080/udp` and `8081/tcp`. The SQLite database is saved to a persistent Docker volume.
 
-## 🔼 Deploy Frontend on Vercel
-1. Set up a Vercel account and link your GitHub repository.
-2. Important: In the Vercel Dashboard for this project, go to **Settings > Environment Variables** and add:
-   - Key: `VITE_API_HOST`
-   - Value: `YOUR_BACKEND_IP_OR_DOMAIN` (e.g., `api.my-titan-stream.com`)
-3. Choose the `frontend` folder as the Root Directory, or configure your build command as `cd frontend && npm install && npm run build`.
-4. Deploy!
+GitHub Actions (`.github/workflows/ci.yml`) runs the backend tests and the frontend tests plus `npm run build`.
 
-## 🧑‍💻 Using the Python SDK
-Copy `sdk/python/titan_client.py` into your own project to start sending real data!
+## Docker
+
+`docker-compose up --build` builds the backend image and publishes UDP 8080 and TCP 8081. The SQLite file is stored in the `titan-data` volume at `/app/data/titan.db`. The image needs a current stable Rust image because of the lockfile, and it installs `libsqlite3-dev` to compile `sqlx`.
+
+## Python client
+
 ```python
 from titan_client import TitanClient
 
 client = TitanClient(host="127.0.0.1")
 
-# Use UDP for high-throughput tracking (e.g., streaming YOLO bounding boxes at 60 FPS)
+# Best-effort UDP. Packets can be dropped by the network or by a full queue.
 client.send_event_udp(cam_id=1, object_type=2, x=15.4, y=9.1)
 
-# Use REST for guaranteed delivery (e.g., a car just entered the parking lot)
-success = client.send_event_rest(cam_id=1, object_type=2, x=15.4, y=9.1)
+# HTTP POST. Returns True when the server responds with 200.
+ok = client.send_event_rest(cam_id=1, object_type=2, x=15.4, y=9.1)
 ```
+
+Run this from `sdk/python`, or put that directory on `PYTHONPATH`.
