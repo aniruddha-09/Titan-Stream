@@ -29,3 +29,8 @@ target/
 # Project spécifique
 bin/
 obj/
+
+# Compiler and runtime logs
+*.log
+*err*.txt
+tsc_output.txt

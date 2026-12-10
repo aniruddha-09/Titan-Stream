@@ -70,31 +70,23 @@ pub struct AppState {
     buffer: ArrayQueue<Packet>,
     spatial_index: RwLock<RTree<SpatialEntry>>,
     packet_count: AtomicUsize,
-    db_pool: SqlitePool,
     db_tx: mpsc::Sender<Packet>,
 }
 
 impl AppState {
-    fn new(db_pool: SqlitePool, db_tx: mpsc::Sender<Packet>) -> Self {
+    fn new(db_tx: mpsc::Sender<Packet>) -> Self {
         Self {
             buffer: ArrayQueue::new(CAPACITY),
             spatial_index: RwLock::new(RTree::new()),
             packet_count: AtomicUsize::new(0),
-            db_pool,
             db_tx,
         }
     }
-    
-    async fn handle_packet(&self, packet: Packet) {
-        // Push to ring buffer; log error if full
-        if let Err(packet_val) = self.buffer.push(packet) {
-            let _ = self.buffer.pop();
-            let _ = self.buffer.push(packet_val);
-        }
 
+    async fn handle_packet(&self, packet: Packet) {
+        push_packet(&self.buffer, packet);
         self.packet_count.fetch_add(1, Ordering::Relaxed);
 
-        // Update RTree Index
         let mut rtree = self.spatial_index.write().await;
         rtree.insert(SpatialEntry {
             cam_id: packet.cam_id,
@@ -102,10 +94,40 @@ impl AppState {
             point: [packet.x, packet.y],
             timestamp: packet.timestamp,
         });
-        
-        // Send to SQLite writer
+
         let _ = self.db_tx.try_send(packet);
     }
+}
+
+/// Push into a bounded queue. When the queue is full, drop the oldest packet.
+fn push_packet(buffer: &ArrayQueue<Packet>, packet: Packet) {
+    if let Err(rejected) = buffer.push(packet) {
+        let _ = buffer.pop();
+        let _ = buffer.push(rejected);
+    }
+}
+
+fn count_matches(index: &RTree<SpatialEntry>, cam_id: u32, object_type: u32) -> usize {
+    index
+        .iter()
+        .filter(|entry| entry.cam_id == cam_id && entry.object_type == object_type)
+        .count()
+}
+
+async fn init_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cam_id INTEGER NOT NULL,
+            object_type INTEGER NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            timestamp BIGINT NOT NULL
+        );",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -143,16 +165,7 @@ async fn main() {
 
     println!("{}", "[SYSTEM] Connected to SQLite database".bright_green());
 
-    if let Err(e) = sqlx::query(
-        "CREATE TABLE IF NOT EXISTS events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            cam_id INTEGER NOT NULL,
-            object_type INTEGER NOT NULL,
-            x REAL NOT NULL,
-            y REAL NOT NULL,
-            timestamp BIGINT NOT NULL
-        );"
-    ).execute(&pool).await {
+    if let Err(e) = init_schema(&pool).await {
         eprintln!("{}", format!("[FATAL] Failed to create schema: {}", e).bright_red());
         return;
     }
@@ -182,7 +195,7 @@ async fn main() {
         }
     });
 
-    let state = Arc::new(AppState::new(pool, db_tx));
+    let state = Arc::new(AppState::new(db_tx));
 
     // Spawn UDP Listener on port 8080
     let state_udp = state.clone();
@@ -346,7 +359,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     println!("{}", format!("[SYSTEM] Query Executing: cam_id={}, object={}", cam_id, obj_type).bright_green());
                     
                     let rtree = state.spatial_index.read().await;
-                    let count = rtree.iter().filter(|e| e.cam_id == cam_id && e.object_type == obj_type).count();
+                    let count = count_matches(&rtree, cam_id, obj_type);
                     
                     let _ = ws_tx.send(Message::Text(format!("[RESULT] Query Returned {} matches.", count))).await;
                     println!("{}", format!("[SYSTEM] Query Returned {} matches.", count).bright_green());
@@ -362,4 +375,156 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         _ = (&mut recv_task) => { broadcast_task.abort(); write_task.abort(); },
         _ = (&mut write_task) => { broadcast_task.abort(); recv_task.abort(); },
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        count_matches, flush_batch, health_check, init_schema, push_packet, Packet, SpatialEntry,
+    };
+    use axum::http::StatusCode;
+    use crossbeam_queue::ArrayQueue;
+    use rstar::{PointDistance, RTree};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn sample_packet(cam_id: u32) -> Packet {
+        Packet {
+            cam_id,
+            object_type: 2,
+            x: 1.5,
+            y: 2.5,
+            timestamp: 1_700_000_000_000,
+            padding: [0; 10],
+        }
+    }
+
+    fn temp_db_path() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("titan-test-{}-{n}.db", std::process::id()))
+    }
+
+    fn remove_sqlite_files(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            let _ = std::fs::remove_file(name);
+        }
+    }
+
+    #[test]
+    fn packet_matches_64_byte_little_endian_layout() {
+        let packet = Packet {
+            cam_id: 1,
+            object_type: 2,
+            x: 15.4,
+            y: 9.1,
+            timestamp: 1_700_000_000_000,
+            padding: [0; 10],
+        };
+
+        assert_eq!(std::mem::size_of::<Packet>(), 64);
+        assert_eq!(std::mem::align_of::<Packet>(), 8);
+
+        let bytes = bytemuck::bytes_of(&packet);
+        assert_eq!(&bytes[0..4], &1u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &2u32.to_le_bytes());
+        assert_eq!(&bytes[8..12], &15.4f32.to_le_bytes());
+        assert_eq!(&bytes[12..16], &9.1f32.to_le_bytes());
+        assert_eq!(&bytes[16..24], &1_700_000_000_000u64.to_le_bytes());
+        assert!(bytes[24..].iter().all(|byte| *byte == 0));
+
+        let parsed = bytemuck::try_from_bytes::<Packet>(bytes).unwrap();
+        assert_eq!(parsed.cam_id, 1);
+        assert_eq!(parsed.object_type, 2);
+        assert_eq!(parsed.timestamp, 1_700_000_000_000);
+        assert!(bytemuck::try_from_bytes::<Packet>(&bytes[..63]).is_err());
+    }
+
+    #[test]
+    fn full_queue_drops_the_oldest_packet() {
+        let queue = ArrayQueue::new(2);
+        push_packet(&queue, sample_packet(1));
+        push_packet(&queue, sample_packet(2));
+        push_packet(&queue, sample_packet(3));
+
+        assert_eq!(queue.pop().unwrap().cam_id, 2);
+        assert_eq!(queue.pop().unwrap().cam_id, 3);
+        assert!(queue.pop().is_none());
+    }
+
+    #[test]
+    fn spatial_index_counts_camera_and_object() {
+        let person = SpatialEntry {
+            cam_id: 1,
+            object_type: 2,
+            point: [3.0, 4.0],
+            timestamp: 10,
+        };
+        let other = SpatialEntry {
+            cam_id: 1,
+            object_type: 9,
+            point: [0.0, 0.0],
+            timestamp: 11,
+        };
+
+        assert_eq!(person.distance_2(&[0.0, 0.0]), 25.0);
+
+        let mut index = RTree::new();
+        index.insert(person);
+        index.insert(other);
+
+        assert_eq!(count_matches(&index, 1, 2), 1);
+        assert_eq!(count_matches(&index, 1, 9), 1);
+        assert_eq!(count_matches(&index, 4, 2), 0);
+    }
+
+    #[tokio::test]
+    async fn health_check_is_ok() {
+        let (status, body) = health_check().await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Titan-Stream"));
+    }
+
+    #[tokio::test]
+    async fn flush_batch_persists_events() {
+        let path = temp_db_path();
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+
+        init_schema(&pool).await.unwrap();
+
+        let mut batch = vec![sample_packet(7)];
+        flush_batch(&mut batch, &pool).await;
+        assert!(batch.is_empty());
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let cam_id: i64 = sqlx::query_scalar("SELECT cam_id FROM events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let x: f64 = sqlx::query_scalar("SELECT x FROM events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        pool.close().await;
+        remove_sqlite_files(&path);
+
+        assert_eq!(count, 1);
+        assert_eq!(cam_id, 7);
+        assert!((x - 1.5).abs() < 1e-6);
+    }
 }

@@ -27,5 +27,4 @@ fi
 cd ..
 
 echo ""
-echo "🎉 Project is ready for deployment!"
-echo "Check 'walkthrough.md' for Vercel and Fly.io instructions."
+echo "Local checks finished. See README.md for how to run the backend, frontend, and tests."
