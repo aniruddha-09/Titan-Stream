@@ -4,6 +4,10 @@ A small demo that receives object-tracking events in a Rust service and shows li
 
 It is a single process with an in-memory index and a SQLite file. It has no authentication, no measured throughput numbers, and no deletion of old points.
 
+Dashboard preview: <https://frontend-pi-sage-97.vercel.app>
+
+Only the dashboard is hosted there, so it shows **OFFLINE** and zero counts. To see live numbers, run the backend on your own machine (see [Run locally](#run-locally)).
+
 ## What it does
 
 The backend listens on two ports:
